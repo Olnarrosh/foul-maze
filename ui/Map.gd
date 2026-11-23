@@ -23,6 +23,8 @@ enum Biome {
 	ICE
 }
 
+var math2d = load("res://util/Math2D.cs").new()
+
 const MAX_LEVEL: int = 27
 const ALTAR_LEVEL_COUNT: int = 26
 const ALTAR_EXTRA_COUNT: int = 9
@@ -1178,49 +1180,11 @@ func _compute_fov(observer: Creature) -> Dictionary[Vector2i, bool]:
 	var cache_key := Vector4i(observer_pos.x, observer_pos.y, sight_range, _vision_epoch)
 	if observer.fov_cache_key == cache_key:
 		return observer.fov_cache.duplicate()
-	var observer_visible: Dictionary[Vector2i, bool] = {observer_pos: true}
-	var octants: Array = [
-		[Vector2i(1, 0), Vector2i(0, 1)],
-		[Vector2i(0, 1), Vector2i(1, 0)],
-		[Vector2i(0, 1), Vector2i(-1, 0)],
-		[Vector2i(-1, 0), Vector2i(0, 1)],
-		[Vector2i(-1, 0), Vector2i(0, -1)],
-		[Vector2i(0, -1), Vector2i(-1, 0)],
-		[Vector2i(0, -1), Vector2i(1, 0)],
-		[Vector2i(1, 0), Vector2i(0, -1)]
-	]
-
-	for octant in octants:
-		var major_axis: Vector2i = octant[0]
-		var minor_axis: Vector2i = octant[1]
-		var blocked_slopes: Array[Vector2] = []
-		for major in range(1, sight_range + 1):
-			var ring_walls: Array[Vector2] = []
-			for minor in range(major + 1):
-				var offset: Vector2i = major_axis * major + minor_axis * minor
-				if offset.length_squared() > sight_range * sight_range:
-					continue
-				var pos: Vector2i = observer_pos + offset
-				if pos.x < 0 or pos.x >= MAP_W or pos.y < 0 or pos.y >= MAP_H:
-					continue
-
-				var slope_min: float = maxf(0.0, (float(minor) - 0.5) / (major + 0.5))
-				var slope_max: float = (float(minor) + 0.5) / (major - 0.5)
-				var covered_width: float = 0.0
-				for blocked_range in blocked_slopes:
-					if blocked_range.x >= slope_max:
-						break
-					var overlap_start: float = maxf(slope_min, blocked_range.x)
-					var overlap_end: float = minf(slope_max, blocked_range.y)
-					if overlap_end > overlap_start:
-						covered_width += overlap_end - overlap_start
-				var is_visible: bool = covered_width < slope_max - slope_min - 0.000001
-				if is_visible:
-					observer_visible[pos] = true
-				if grid[pos].occluding or _environment_blocks_vision(pos):
-					ring_walls.append(Vector2(slope_min, slope_max))
-			blocked_slopes.append_array(ring_walls)
-			blocked_slopes = _merge_slope_ranges(blocked_slopes)
+	var blocked_tiles: Dictionary[Vector2i, bool] = {}
+	for tile: Vector2i in grid:
+		if grid[tile].occluding or _environment_blocks_vision(tile):
+			blocked_tiles[tile] = true
+	var observer_visible: Dictionary[Vector2i, bool] = math2d.ComputeFov(observer_pos, sight_range, false, blocked_tiles)
 	observer.fov_cache = observer_visible.duplicate()
 	observer.fov_cache_key = cache_key
 	return observer_visible
@@ -2461,7 +2425,7 @@ func _creature_can_see_creature(observer: Creature, target: Creature) -> bool:
 	if not observer_visible_tiles.has(target_position):
 		return false
 	var observer_position: Vector2i = observer.pos
-	for sight_position: Vector2i in _bresenham_line(observer_position, target_position):
+	for sight_position: Vector2i in math2d.BresenhamLine(observer_position, target_position):
 		if sight_position == observer_position or sight_position == target_position:
 			continue
 		if _environment_blocks_vision(sight_position):
@@ -2926,7 +2890,7 @@ func _creature_move_toward(entity: Creature, goal: Vector2i) -> int:
 			approach_positions.append(approach_position)
 		# One search covers every approach tile: a Dijkstra tree's pointers for a settled tile
 		# are the same as a dedicated search to that tile would produce.
-		var approach_tree: Dictionary = _creature_path_to_any(approach_positions, entity)
+		var approach_tree: Dictionary = _creature_search(entity, approach_positions)
 		var best_path_steps: int = 2147483647
 		for approach_position: Vector2i in approach_positions:
 			if not approach_tree.has(approach_position):
@@ -3272,7 +3236,7 @@ func _act_unaware_creature(entity: Creature) -> int:
 	return _move_creature(entity, Vector2i.ZERO)
 
 func _breath_line_is_clear(start: Vector2i, finish: Vector2i) -> bool:
-	var line: Array[Vector2i] = _bresenham_line(start, finish)
+	var line: Array[Vector2i] = math2d.BresenhamLine(start, finish)
 	for line_index: int in range(1, line.size() - 1):
 		var tile: TerrainData.Terrain = grid[line[line_index]]
 		if tile.occluding or _environment_blocks_vision(line[line_index]):
@@ -3292,7 +3256,7 @@ func _act_creature_special_trait(entity: Creature) -> int:
 			breath_type = "cold"
 		if breath_type:
 			var breath_damage: int = 5
-			var breath_positions: Array[Vector2i] = _bresenham_line(entity.pos, player_pos)
+			var breath_positions: Array[Vector2i] = math2d.BresenhamLine(entity.pos, player_pos)
 			for breath_position: Vector2i in breath_positions.slice(1):
 				var breath_target: Creature = creature[breath_position]
 				var may_hit_creature: bool = breath_target and breath_target is PlayerCreature or _creature_can_attack_non_player_targets(entity)
@@ -4246,12 +4210,12 @@ func _remove_item_if_blocking_altar(position: Vector2i) -> void:
 # if return_path is false, it returns a map of minimum distances to the source tile
 # if stop_at is set, it stops when reaching that point (useful for pathfinding)
 # if max_distance is set, it stops after reaching that distance
-func _path_knows_tile(pos: Vector2i, source: Variant, from_creature: bool) -> bool:
-	if pos.x < 0 or pos.x >= MAP_W or pos.y < 0 or pos.y >= MAP_H:
-		return false
-	if from_creature and source is PlayerCreature:
-		return seen_tiles.has(pos)
-	return true
+#func _path_knows_tile(pos: Vector2i, source: Variant, from_creature: bool) -> bool:
+	#if pos.x < 0 or pos.x >= MAP_W or pos.y < 0 or pos.y >= MAP_H:
+		#return false
+	#if from_creature and source is PlayerCreature:
+		#return seen_tiles.has(pos)
+	#return true
 
 func _path_tile_type(pos: Vector2i, source: Variant, from_creature: bool) -> TerrainData.Terrain:
 	if not from_creature:
@@ -4261,82 +4225,22 @@ func _path_tile_type(pos: Vector2i, source: Variant, from_creature: bool) -> Ter
 	return tile_last_seen[pos]
 
 func _path_heap_push(heap: Array[Dictionary], entry: Dictionary) -> void:
-	heap.append(entry)
-	var child_index: int = heap.size() - 1
-	while child_index > 0:
-		var parent_index: int = floori((child_index - 1) / 2.0)
-		if heap[parent_index].get("distance", 0.0) <= heap[child_index].get("distance", 0.0):
-			break
-		var parent_entry: Dictionary = heap[parent_index]
-		heap[parent_index] = heap[child_index]
-		heap[child_index] = parent_entry
-		child_index = parent_index
+	math2d.PathHeapPush(heap, entry)
 
 func _path_heap_pop(heap: Array[Dictionary]) -> Dictionary:
-	var first_entry: Dictionary = heap[0]
-	var last_entry: Dictionary = heap.pop_back()
-	if heap.is_empty():
-		return first_entry
-	heap[0] = last_entry
-	var parent_index: int = 0
-	while true:
-		var left_index: int = parent_index * 2 + 1
-		var right_index: int = left_index + 1
-		if left_index >= heap.size():
-			break
-		var child_index: int = left_index
-		if right_index < heap.size() and heap[right_index].get("distance", 0.0) < heap[left_index].get("distance", 0.0):
-			child_index = right_index
-		if heap[parent_index].get("distance", 0.0) <= heap[child_index].get("distance", 0.0):
-			break
-		var parent_entry: Dictionary = heap[parent_index]
-		heap[parent_index] = heap[child_index]
-		heap[child_index] = parent_entry
-		parent_index = child_index
-	return first_entry
+	return math2d.PathHeapPop(heap)
 
 func _player_path_to(target: Vector2i) -> Dictionary:
-	if target == player_pos:
-		return {player_pos: Vector2i(-1, -1)}
-	var distance: Dictionary = {player_pos: 0.0}
-	var previous: Dictionary = {}
-	var frontier: Array[Dictionary] = []
-	_path_heap_push(frontier, {"pos": player_pos, "distance": 0.0})
-	var directions: Array[Vector2i] = [Vector2i.UP, Vector2i.RIGHT, Vector2i.DOWN, Vector2i.LEFT, Vector2i(1, 1), Vector2i(1, -1), Vector2i(-1, 1), Vector2i(-1, -1)]
-	while not frontier.is_empty():
-		var entry: Dictionary = _path_heap_pop(frontier)
-		var pos: Vector2i = entry.get("pos", player_pos)
-		var current_distance: float = entry.get("distance", 0.0)
-		if current_distance > distance[pos]:
-			continue
-		if pos == target:
-			return previous
-		for direction in directions:
-			var next_pos: Vector2i = pos + direction
-			if not is_in_view(next_pos.x, next_pos.y) or not seen_tiles.has(next_pos):
-				continue
-			var next_tile: TerrainData.Terrain = _path_tile_type(next_pos, _player_entity, true)
-			if not next_tile.passable:
-				continue
-			# Exclude dangerous tiles (lava, deep lake) from hover path
-			if _is_hazardous_for_creature(_player_entity, next_tile):
-				continue
-			if visible_tiles.has(next_pos) and creature.has(next_pos) and next_pos != player_pos:
-				continue
-			var diagonal: bool = direction.x != 0 and direction.y != 0
-			if diagonal:
-				var side_x: Vector2i = Vector2i(next_pos.x, pos.y)
-				var side_y: Vector2i = Vector2i(pos.x, next_pos.y)
-				if not is_in_view(side_x.x, side_x.y) or not is_in_view(side_y.x, side_y.y) or not seen_tiles.has(side_x) or not seen_tiles.has(side_y):
-					continue
-				if not _path_tile_type(side_x, _player_entity, true).passable and not _path_tile_type(side_y, _player_entity, true).passable:
-					continue
-			var next_distance: float = current_distance + (1.5 if diagonal else 1.0) * next_tile.move_cost
-			if not distance.has(next_pos) or next_distance < float(distance[next_pos]):
-				distance[next_pos] = next_distance
-				previous[next_pos] = pos
-				_path_heap_push(frontier, {"pos": next_pos, "distance": next_distance})
-	return {}
+	return math2d.PlayerPathTo(
+		target,
+		player_pos,
+		visible_tiles,
+		seen_tiles,
+		_path_creature_tiles(),
+		_path_passable_tiles(),
+		_path_hazardous_tiles(_player_entity),
+		_path_move_costs()
+	)
 
 func _creature_path_to(target: Vector2i, source: Creature) -> Dictionary:
 	# Adapted from _player_path_to for creature-specific pathfinding
@@ -4344,73 +4248,51 @@ func _creature_path_to(target: Vector2i, source: Creature) -> Dictionary:
 		return {source.pos: Vector2i(-1, -1)}
 	return _creature_search(source, [target])
 
-## Searches once from the source and returns the shared previous-pointer tree once every
-## reachable target has been settled. Targets that are unreachable simply have no entry in the tree.
-func _creature_path_to_any(targets: Array[Vector2i], source: Creature) -> Dictionary:
-	return _creature_search(source, targets)
+func _path_creature_tiles() -> Dictionary[Vector2i, bool]:
+	var result: Dictionary[Vector2i, bool] = {}
+	for tile: Vector2i in creature:
+		result[tile] = true
+	return result
+
+func _path_passable_tiles() -> Dictionary[Vector2i, bool]:
+	var result: Dictionary[Vector2i, bool] = {}
+	for tile: Vector2i in grid:
+		result[tile] = grid[tile].passable
+	return result
+
+func _path_move_costs() -> Dictionary[Vector2i, float]:
+	var result: Dictionary[Vector2i, float] = {}
+	for tile: Vector2i in grid:
+		result[tile] = float(grid[tile].move_cost)
+	return result
+
+func _path_hazardous_tiles(source: Creature) -> Dictionary[Vector2i, bool]:
+	var result: Dictionary[Vector2i, bool] = {}
+	for tile: Vector2i in grid:
+		if _is_hazardous_for_creature(source, grid[tile]):
+			result[tile] = true
+	return result
+
+func _path_directions() -> Array[Vector2i]:
+	return [Vector2i.UP, Vector2i.RIGHT, Vector2i.DOWN, Vector2i.LEFT, Vector2i(1, 1), Vector2i(1, -1), Vector2i(-1, 1), Vector2i(-1, -1)]
 
 ## Shared Dijkstra core. Stops as soon as all targets are settled, or the frontier empties.
 ## Occupied tiles are never entered, so an occupied target can never be settled; such targets fail
 ## immediately rather than sweeping the whole reachable region.
 func _creature_search(source: Creature, targets: Array[Vector2i]) -> Dictionary:
-	var unsettled: Dictionary[Vector2i, bool] = {}
-	for target: Vector2i in targets:
-		if target == source.pos:
-			continue
-		if visible_tiles.has(target) and creature.has(target):
-			continue
-		# The search never enters a tile that is impassable or hazardous for this creature,
-		# so such a target can never be settled. Reject it now instead of sweeping the region.
-		var target_tile: TerrainData.Terrain = _path_tile_type(target, source, true)
-		if not target_tile.passable or _is_hazardous_for_creature(source, target_tile):
-			continue
-		unsettled[target] = true
-	var distance: Dictionary = {source.pos: 0.0}
-	var previous: Dictionary = {}
-	var frontier: Array[Dictionary] = []
-	_path_heap_push(frontier, {"pos": source.pos, "distance": 0.0})
-	var directions: Array[Vector2i] = [Vector2i.UP, Vector2i.RIGHT, Vector2i.DOWN, Vector2i.LEFT, Vector2i(1, 1), Vector2i(1, -1), Vector2i(-1, 1), Vector2i(-1, -1)]
-	var settled: Dictionary[Vector2i, bool] = {}
-	while not frontier.is_empty():
-		var entry: Dictionary = _path_heap_pop(frontier)
-		var pos: Vector2i = entry.get("pos", source.pos)
-		var current_distance: float = entry.get("distance", 0.0)
-		if current_distance > distance[pos]:
-			continue
-		if settled.has(pos):
-			continue
-		settled[pos] = true
-		unsettled.erase(pos)
-		if unsettled.is_empty():
-			return previous
-		for direction in directions:
-			var next_pos: Vector2i = pos + direction
-			if not is_in_view(next_pos.x, next_pos.y) or not seen_tiles.has(next_pos):
-				continue
-			var next_tile: TerrainData.Terrain = _path_tile_type(next_pos, source, true)
-			if not next_tile.passable:
-				continue
-			# Creature-specific hazard exclusion (Flying ignores lava, Amphibious/Aquatic ignores deep water)
-			if _is_hazardous_for_creature(source, next_tile):
-				continue
-			if visible_tiles.has(next_pos) and creature.has(next_pos) and next_pos != source.pos:
-				continue
-			var diagonal: bool = direction.x != 0 and direction.y != 0
-			if diagonal:
-				var side_x: Vector2i = Vector2i(next_pos.x, pos.y)
-				var side_y: Vector2i = Vector2i(pos.x, next_pos.y)
-				if not is_in_view(side_x.x, side_x.y) or not is_in_view(side_y.x, side_y.y) or not seen_tiles.has(side_x) or not seen_tiles.has(side_y):
-					continue
-				if not _path_tile_type(side_x, source, true).passable and not _path_tile_type(side_y, source, true).passable:
-					continue
-			var next_distance: float = current_distance + (1.5 if diagonal else 1.0) * next_tile.move_cost
-			if not distance.has(next_pos) or next_distance < float(distance[next_pos]):
-				distance[next_pos] = next_distance
-				previous[next_pos] = pos
-				_path_heap_push(frontier, {"pos": next_pos, "distance": next_distance})
-	# Some targets may be valid but unreachable. Return the settled tree so callers can still use
-	# whichever targets were reached; an unreached target simply has no entry.
-	return previous
+	@warning_ignore("incompatible_ternary")
+	return math2d.CreatureSearch(
+		source.pos,
+		source is PlayerCreature,
+		targets,
+		source.visible_tiles,
+		seen_tiles if source is PlayerCreature else grid,
+		_path_creature_tiles(),
+		_path_passable_tiles(),
+		_path_hazardous_tiles(source),
+		_path_move_costs(),
+		_path_directions()
+	)
 
 ## Posts a message to the game log. Storage and display live in the MessageLog node.
 func _append_message(message: String) -> void:
@@ -4670,45 +4552,13 @@ func handle_inspect_input(event: InputEvent) -> bool:
 	redraw_status.emit()
 	return true
 
-func _bresenham_line(start: Vector2i, finish: Vector2i) -> Array[Vector2i]:
-	var points: Array[Vector2i] = []
-	var x: int = start.x
-	var y: int = start.y
-	var delta_x: int = absi(finish.x - start.x)
-	var delta_y: int = absi(finish.y - start.y)
-	var step_x: int = 1 if start.x < finish.x else -1
-	var step_y: int = 1 if start.y < finish.y else -1
-	var error: int = delta_x - delta_y
-	while true:
-		points.append(Vector2i(x, y))
-		if x == finish.x and y == finish.y:
-			break
-		var doubled_error: int = 2 * error
-		if doubled_error > -delta_y:
-			error -= delta_y
-			x += step_x
-		if doubled_error < delta_x:
-			error += delta_x
-			y += step_y
-	return points
-
 func _clear_path_to(target: Vector2i) -> bool:
 	# Check that there's an uninterrupted line of passable tiles from player to target
-	var path: Array[Vector2i] = _bresenham_line(player_pos, target)
+	var path: Array[Vector2i] = math2d.BresenhamLine(player_pos, target)
 	for position in path:
 		if position == player_pos or position == target:
 			continue
-		var terrain: TerrainData.Terrain = grid[position]
-		# Check if tile is passable for the player (considering flying, swimming, etc.)
-		var is_passable: bool = terrain.passable
-		if not is_passable and not _player_entity.has_trait("Flying"):
-			# Check if it's water and player can swim
-			if not (_player_entity.has_trait("Aquatic") or _player_entity.has_trait("Amphibious")) and terrain.terrain_name.ends_with(" lake"):
-				is_passable = false
-			# Check deep lake for flying
-			elif terrain.terrain_name == "deep lake" and not _player_entity.has_trait("Flying"):
-				is_passable = false
-		if not is_passable:
+		if not grid[position].passable:
 			return false
 	return true
 
@@ -4765,7 +4615,7 @@ func _refresh_throw_trajectory_preview() -> void:
 	var projectile: Item = PlayerData.inventory[throw_inventory_index]
 	if player_pos.distance_to(target_position) > float(_throw_range(projectile)):
 		return
-	for position: Vector2i in _bresenham_line(player_pos, target_position):
+	for position: Vector2i in math2d.BresenhamLine(player_pos, target_position):
 		hover_path[position] = true
 	if projectile.get_type() == "grenade":
 		var blast_radius: int = _preview_grenade_radius(projectile)
@@ -4779,7 +4629,7 @@ func _refresh_wand_trajectory_preview() -> void:
 	var target_entity: Creature = creature[target_position]
 	if target_entity is PlayerCreature or target_entity.health <= 0 or StatusData.has_status(target_entity, "Invisible"):
 		return
-	for position: Vector2i in _bresenham_line(player_pos, target_position):
+	for position: Vector2i in math2d.BresenhamLine(player_pos, target_position):
 		hover_path[position] = true
 
 func _refresh_target_trajectory_preview() -> void:
@@ -4915,66 +4765,66 @@ func _continue_auto_walk() -> void:
 	if auto_walk_active and is_player_turn and not processing_turns:
 		_continue_auto_walk()
 
-func dijkstra(source: Variant, from_creature: bool = false, return_path: bool = false, stop_at: Vector2i = Vector2i.ZERO, max_distance: float = 0.0, ignore_impassable_tiles: bool = false) -> Dictionary:
-	var start: Vector2i = source.pos if from_creature else source
-	var distance: Dictionary = {start: 0.0}
-	var previous: Dictionary = {}
-	var frontier: Array[Vector2i] = [start]
-	var visible_creatures: Dictionary = {}
-	if from_creature:
-		visible_creatures = visible_tiles if source is PlayerCreature else source.visible_tiles
-
-	var directions: Array[Vector2i] = [
-		Vector2i.UP, Vector2i.RIGHT, Vector2i.DOWN, Vector2i.LEFT,
-		Vector2i(1, 1), Vector2i(1, -1), Vector2i(-1, 1), Vector2i(-1, -1)
-	]
-	while not frontier.is_empty():
-		var next_frontier: Array[Vector2i] = []
-		for pos in frontier:
-			for direction in directions:
-				var target: Vector2i = pos + direction
-				if target.x < 0 or target.x >= MAP_W or target.y < 0 or target.y >= MAP_H:
-					continue
-				if not _path_knows_tile(target, source, from_creature):
-					continue
-				var diagonal: bool = direction.x != 0 and direction.y != 0
-				if from_creature and visible_creatures.has(target) and creature.has(target) and target != start and target != stop_at:
-					continue
-				var target_tile: TerrainData.Terrain = _path_tile_type(target, source, from_creature)
-				var aquatic: bool = from_creature and can_swim(source)
-				var flying: bool = from_creature and source.has_trait("Flying")
-				if aquatic and not _is_water_tile(target_tile):
-					continue
-				var movement_multiplier: float = 1.0 if from_creature and (_creature_ignores_terrain_cost(source) or aquatic) else _terrain_movement_multiplier(target_tile)
-				var step_cost: float = (1.5 if diagonal else 1.0) * movement_multiplier
-				var next_distance: float = distance[pos] + step_cost
-				if max_distance > 0.0 and next_distance > max_distance:
-					continue
-				var target_is_passable: bool = target_tile.passable or (aquatic and _is_water_tile(target_tile)) or (flying and target_tile.terrain_name == "deep lake")
-				if not ignore_impassable_tiles and not target_is_passable:
-					continue
-				if from_creature and visible_creatures.has(target) and creature.has(target) and target != start and target != stop_at:
-					continue
-				if diagonal and not ignore_impassable_tiles:
-					var horizontal: Vector2i = Vector2i(target.x, pos.y)
-					var vertical: Vector2i = Vector2i(pos.x, target.y)
-					if not _path_knows_tile(horizontal, source, from_creature) or not _path_knows_tile(vertical, source, from_creature):
-						continue
-					var horizontal_tile: TerrainData.Terrain = _path_tile_type(horizontal, source, from_creature)
-					var vertical_tile: TerrainData.Terrain = _path_tile_type(vertical, source, from_creature)
-					var horizontal_passable: bool = horizontal_tile.passable or (aquatic and _is_water_tile(horizontal_tile)) or (flying and horizontal_tile.terrain_name == "deep lake")
-					var vertical_passable: bool = vertical_tile.passable or (aquatic and _is_water_tile(vertical_tile)) or (flying and vertical_tile.terrain_name == "deep lake")
-					if not horizontal_passable and not vertical_passable:
-						continue
-				if not distance.has(target) or next_distance < distance[target]:
-					distance[target] = next_distance
-					next_frontier.append(target)
-					if return_path:
-						previous[target] = pos
-					if target == stop_at:
-						return previous if return_path else distance
-		frontier = next_frontier
-	return previous if return_path else distance
+#func dijkstra(source: Variant, from_creature: bool = false, return_path: bool = false, stop_at: Vector2i = Vector2i.ZERO, max_distance: float = 0.0, ignore_impassable_tiles: bool = false) -> Dictionary:
+	#var start: Vector2i = source.pos if from_creature else source
+	#var distance: Dictionary = {start: 0.0}
+	#var previous: Dictionary = {}
+	#var frontier: Array[Vector2i] = [start]
+	#var visible_creatures: Dictionary = {}
+	#if from_creature:
+		#visible_creatures = visible_tiles if source is PlayerCreature else source.visible_tiles
+#
+	#var directions: Array[Vector2i] = [
+		#Vector2i.UP, Vector2i.RIGHT, Vector2i.DOWN, Vector2i.LEFT,
+		#Vector2i(1, 1), Vector2i(1, -1), Vector2i(-1, 1), Vector2i(-1, -1)
+	#]
+	#while not frontier.is_empty():
+		#var next_frontier: Array[Vector2i] = []
+		#for pos in frontier:
+			#for direction in directions:
+				#var target: Vector2i = pos + direction
+				#if target.x < 0 or target.x >= MAP_W or target.y < 0 or target.y >= MAP_H:
+					#continue
+				#if not _path_knows_tile(target, source, from_creature):
+					#continue
+				#var diagonal: bool = direction.x != 0 and direction.y != 0
+				#if from_creature and visible_creatures.has(target) and creature.has(target) and target != start and target != stop_at:
+					#continue
+				#var target_tile: TerrainData.Terrain = _path_tile_type(target, source, from_creature)
+				#var aquatic: bool = from_creature and can_swim(source)
+				#var flying: bool = from_creature and source.has_trait("Flying")
+				#if aquatic and not _is_water_tile(target_tile):
+					#continue
+				#var movement_multiplier: float = 1.0 if from_creature and (_creature_ignores_terrain_cost(source) or aquatic) else _terrain_movement_multiplier(target_tile)
+				#var step_cost: float = (1.5 if diagonal else 1.0) * movement_multiplier
+				#var next_distance: float = distance[pos] + step_cost
+				#if max_distance > 0.0 and next_distance > max_distance:
+					#continue
+				#var target_is_passable: bool = target_tile.passable or (aquatic and _is_water_tile(target_tile)) or (flying and target_tile.terrain_name == "deep lake")
+				#if not ignore_impassable_tiles and not target_is_passable:
+					#continue
+				#if from_creature and visible_creatures.has(target) and creature.has(target) and target != start and target != stop_at:
+					#continue
+				#if diagonal and not ignore_impassable_tiles:
+					#var horizontal: Vector2i = Vector2i(target.x, pos.y)
+					#var vertical: Vector2i = Vector2i(pos.x, target.y)
+					#if not _path_knows_tile(horizontal, source, from_creature) or not _path_knows_tile(vertical, source, from_creature):
+						#continue
+					#var horizontal_tile: TerrainData.Terrain = _path_tile_type(horizontal, source, from_creature)
+					#var vertical_tile: TerrainData.Terrain = _path_tile_type(vertical, source, from_creature)
+					#var horizontal_passable: bool = horizontal_tile.passable or (aquatic and _is_water_tile(horizontal_tile)) or (flying and horizontal_tile.terrain_name == "deep lake")
+					#var vertical_passable: bool = vertical_tile.passable or (aquatic and _is_water_tile(vertical_tile)) or (flying and vertical_tile.terrain_name == "deep lake")
+					#if not horizontal_passable and not vertical_passable:
+						#continue
+				#if not distance.has(target) or next_distance < distance[target]:
+					#distance[target] = next_distance
+					#next_frontier.append(target)
+					#if return_path:
+						#previous[target] = pos
+					#if target == stop_at:
+						#return previous if return_path else distance
+		#frontier = next_frontier
+	#return previous if return_path else distance
 
 func move_player(dx: int, dy: int, cost: int, from_auto_walk: bool = false) -> bool:
 	_reset_inspect_mode()
@@ -5667,7 +5517,7 @@ func _throw_selected_item_at(target: Vector2i) -> void:
 		projectile.identify_partially()
 	_apply_action_statuses(_player_entity, "throw")
 	var action_delay: int = _adjust_delay(_player_entity, move_delay + equipment_delay)
-	var throw_path: Array[Vector2i] = _bresenham_line(player_pos, target)
+	var throw_path: Array[Vector2i] = math2d.BresenhamLine(player_pos, target)
 	var grenade_effect: String = projectile.item_name.to_lower() if is_grenade else ""
 	var grenade_enchantment: int = projectile.enchantment
 	var grenade_radius: int = grenade_enchantment + 4 if is_grenade else 0
@@ -6046,8 +5896,8 @@ func _begin_item_activation(inventory_index: int) -> void:
 	var ready_at: float = selected_item.cooldown
 	if current_time < ready_at:
 		if selected_item.get_id_status() == ItemData.ID_STATUS.FULL_ID:
-			var turn_length: int = maxi(1, _player_entity.move_speed)
-			var turns_remaining: int = ceili((ready_at - current_time) / float(turn_length))
+			var turn_length: float = maxf(1, _player_entity.move_speed)
+			var turns_remaining: int = ceili((ready_at - current_time) / turn_length)
 			_append_message("%s is still recharging (%d turns remaining)." % [_item_dp(selected_item, true).capitalize(), turns_remaining])
 		else:
 			_append_message("%s is still recharging." % [_item_dp(selected_item, true).capitalize()])
