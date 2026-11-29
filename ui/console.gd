@@ -91,7 +91,7 @@ func _ready() -> void:
 	message_log.font = font
 	message_log.cursor_pos = Vector2(-1, -1)
 	status_panel.font = font
-	message_log.cursor_pos = Vector2(-1, -1)
+	status_panel.cursor_pos = Vector2(-1, -1)
 	queue_redraw()
 	_start_background_map_generation.call_deferred()
 
