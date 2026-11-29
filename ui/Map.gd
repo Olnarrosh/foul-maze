@@ -54,6 +54,14 @@ static var _vision_epoch_source: int = 0
 var _vision_blocking_environment: Dictionary[Vector2i, bool] = {}
 ## Positions whose terrain currently runs a timer. Lets environment time skip the whole grid.
 var _timed_terrain_positions: Dictionary[Vector2i, bool] = {}
+## Terrain version that the cached pathfinder lookups were built against. Bumped by _set_tile.
+var _path_cache_version: int = -1
+var _path_passable_cache: Dictionary[Vector2i, bool] = {}
+var _path_passable_cache_version: int = -2
+var _path_move_costs_cache: Dictionary[Vector2i, float] = {}
+var _path_move_costs_cache_version: int = -2
+var _hazard_cache_signature: String = ""
+var _hazard_cache: Dictionary[Vector2i, bool] = {}
 
 var show_inventory: bool = false
 var equip_selection_active: bool = false
@@ -1983,6 +1991,7 @@ func _sync_vision_environment() -> void:
 func _set_tile(position: Vector2i, terrain: TerrainData.Terrain) -> void:
 	var previous: TerrainData.Terrain = grid.get(position)
 	grid[position] = terrain
+	_path_cache_version += 1
 	if previous == null or previous.occluding != terrain.occluding:
 		_next_vision_epoch()
 
@@ -4255,23 +4264,40 @@ func _path_creature_tiles() -> Dictionary[Vector2i, bool]:
 	return result
 
 func _path_passable_tiles() -> Dictionary[Vector2i, bool]:
-	var result: Dictionary[Vector2i, bool] = {}
-	for tile: Vector2i in grid:
-		result[tile] = grid[tile].passable
-	return result
+	if _path_cache_version != _path_passable_cache_version:
+		var result: Dictionary[Vector2i, bool] = {}
+		for tile: Vector2i in grid:
+			result[tile] = grid[tile].passable
+		_path_passable_cache = result
+		_path_passable_cache_version = _path_cache_version
+	return _path_passable_cache
 
 func _path_move_costs() -> Dictionary[Vector2i, float]:
-	var result: Dictionary[Vector2i, float] = {}
-	for tile: Vector2i in grid:
-		result[tile] = float(grid[tile].move_cost)
-	return result
+	if _path_cache_version != _path_move_costs_cache_version:
+		var result: Dictionary[Vector2i, float] = {}
+		for tile: Vector2i in grid:
+			result[tile] = float(grid[tile].move_cost)
+		_path_move_costs_cache = result
+		_path_move_costs_cache_version = _path_cache_version
+	return _path_move_costs_cache
 
 func _path_hazardous_tiles(source: Creature) -> Dictionary[Vector2i, bool]:
+	var hazard_signature: String = "%d|%s|%s|%s|%s" % [
+		_path_cache_version,
+		str(source.has_trait("Flying")),
+		str(can_swim(source)),
+		str(source.has_named_immunity("fire")),
+		str(source.category),
+	]
+	if hazard_signature == _hazard_cache_signature:
+		return _hazard_cache
 	var result: Dictionary[Vector2i, bool] = {}
 	for tile: Vector2i in grid:
 		if _is_hazardous_for_creature(source, grid[tile]):
 			result[tile] = true
-	return result
+	_hazard_cache = result
+	_hazard_cache_signature = hazard_signature
+	return _hazard_cache
 
 func _path_directions() -> Array[Vector2i]:
 	return [Vector2i.UP, Vector2i.RIGHT, Vector2i.DOWN, Vector2i.LEFT, Vector2i(1, 1), Vector2i(1, -1), Vector2i(-1, 1), Vector2i(-1, -1)]
