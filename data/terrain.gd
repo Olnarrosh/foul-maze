@@ -188,7 +188,7 @@ class Terrain:
 			var current: Dictionary = environment_grid[position]
 			is_steam = current.has("type") and current["type"] == "steam"
 		if not environment_grid.has(position) or not is_steam:
-			environment_grid[position] = {"type": "steam", "concentration": 50, "burns_terrain": false}
+			environment_grid[position] = {"type": "steam", "concentration": 25, "burns_terrain": false}
 		timer = randi_range(2000, 4000)
 		
 	func evaporate(terrain_grid: Dictionary[Vector2i, Terrain], _environment_grid: Dictionary, position: Vector2i) -> void:
