@@ -1175,16 +1175,20 @@ func _snapshot_visible_state() -> void:
 
 # Based on https://roguebasin.com/index.php/Restrictive_Precise_Angle_Shadowcasting.
 func _compute_fov(observer: Creature) -> Dictionary[Vector2i, bool]:
+	var observer_pos: Vector2i = observer.pos
+	# Sight depends only on position, effective sight range and map occlusion, so a result
+	# can be reused until one of those changes. Creature turns and environment time do not matter.
+	# While no vision status alters sight (and the creature is not sleeping/resting) the effective
+	# range equals the base range, so the cache can be consulted before running the status trigger.
+	if observer.fov_cache_key == Vector4i(observer_pos.x, observer_pos.y, maxi(1, int(observer.sight_range)), _vision_epoch):
+		return observer.fov_cache.duplicate()
 	# Statuses are derived on each recomputation; base sight range is never mutated.
 	var vision_context: Dictionary = {"sight_range": observer.sight_range}
 	StatusData.trigger(observer, StatusData.EffectType.VISION, vision_context)
 	if StatusData.has_status(observer, "Sleeping") or (observer is PlayerCreature and _resting):
 		vision_context.sight_range = maxi(1, floori(vision_context.get("sight_range", 1) * 0.5))
 
-	var observer_pos: Vector2i = observer.pos
 	var sight_range: int = maxi(1, int(vision_context.get("sight_range", observer.sight_range)))
-	# Sight depends only on position, effective sight range and map occlusion, so a result
-	# can be reused until one of those changes. Creature turns and environment time do not matter.
 	var cache_key := Vector4i(observer_pos.x, observer_pos.y, sight_range, _vision_epoch)
 	if observer.fov_cache_key == cache_key:
 		return observer.fov_cache.duplicate()
