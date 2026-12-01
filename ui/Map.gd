@@ -52,6 +52,10 @@ var _vision_epoch: int = 0
 ## Shared across maps so a creature carried between levels can never match a stale cache entry.
 static var _vision_epoch_source: int = 0
 var _vision_blocking_environment: Dictionary[Vector2i, bool] = {}
+## Cached vision-blocking cells for the current vision epoch; rebuilt only when occlusion or
+## the environment's blocking set change (tracked through _vision_epoch).
+var _blocked_tiles_cache: Dictionary[Vector2i, bool] = {}
+var _blocked_tiles_epoch: int = -1
 ## Positions whose terrain currently runs a timer. Lets environment time skip the whole grid.
 var _timed_terrain_positions: Dictionary[Vector2i, bool] = {}
 ## Terrain version that the cached pathfinder lookups were built against. Bumped by _set_tile.
@@ -1173,6 +1177,17 @@ func _snapshot_visible_state() -> void:
 		if not description.is_empty():
 			desc_last_seen[tile] = description
 
+func _get_blocked_tiles() -> Dictionary[Vector2i, bool]:
+	if _blocked_tiles_epoch == _vision_epoch:
+		return _blocked_tiles_cache
+	var blocked_tiles: Dictionary[Vector2i, bool] = {}
+	for tile: Vector2i in grid:
+		if grid[tile].occluding or _environment_blocks_vision(tile):
+			blocked_tiles[tile] = true
+	_blocked_tiles_cache = blocked_tiles
+	_blocked_tiles_epoch = _vision_epoch
+	return blocked_tiles
+
 # Based on https://roguebasin.com/index.php/Restrictive_Precise_Angle_Shadowcasting.
 func _compute_fov(observer: Creature) -> Dictionary[Vector2i, bool]:
 	var observer_pos: Vector2i = observer.pos
@@ -1194,10 +1209,7 @@ func _compute_fov(observer: Creature) -> Dictionary[Vector2i, bool]:
 	var cache_key := Vector4i(observer_pos.x, observer_pos.y, sight_range, _vision_epoch)
 	if observer.fov_cache_key == cache_key:
 		return observer.fov_cache.duplicate()
-	var blocked_tiles: Dictionary[Vector2i, bool] = {}
-	for tile: Vector2i in grid:
-		if grid[tile].occluding or _environment_blocks_vision(tile):
-			blocked_tiles[tile] = true
+	var blocked_tiles: Dictionary[Vector2i, bool] = _get_blocked_tiles()
 	var observer_visible: Dictionary[Vector2i, bool] = math2d.ComputeFov(observer_pos, sight_range, false, blocked_tiles)
 	observer.fov_cache = observer_visible.duplicate()
 	observer.fov_cache_key = cache_key
