@@ -1181,6 +1181,7 @@ func _compute_fov(observer: Creature) -> Dictionary[Vector2i, bool]:
 	# While no vision status alters sight (and the creature is not sleeping/resting) the effective
 	# range equals the base range, so the cache can be consulted before running the status trigger.
 	if observer.fov_cache_key == Vector4i(observer_pos.x, observer_pos.y, maxi(1, int(observer.sight_range)), _vision_epoch):
+		observer.fov_sight_range = maxi(1, int(observer.sight_range))
 		return observer.fov_cache.duplicate()
 	# Statuses are derived on each recomputation; base sight range is never mutated.
 	var vision_context: Dictionary = {"sight_range": observer.sight_range}
@@ -1189,6 +1190,7 @@ func _compute_fov(observer: Creature) -> Dictionary[Vector2i, bool]:
 		vision_context.sight_range = maxi(1, floori(vision_context.get("sight_range", 1) * 0.5))
 
 	var sight_range: int = maxi(1, int(vision_context.get("sight_range", observer.sight_range)))
+	observer.fov_sight_range = sight_range
 	var cache_key := Vector4i(observer_pos.x, observer_pos.y, sight_range, _vision_epoch)
 	if observer.fov_cache_key == cache_key:
 		return observer.fov_cache.duplicate()
@@ -6323,10 +6325,11 @@ func _get_hover_text_base(x: int, y: int, member: bool = false) -> String:
 		return ""
 	if not visible_tiles.has(pos) and not tile_last_seen.has(pos):
 		return ""
-	var vision_context: Dictionary = {"sight_range": _player_entity.sight_range}
-	StatusData.trigger(_player_entity, StatusData.EffectType.VISION, vision_context)
+	var sight_range: int = _player_entity.fov_sight_range
+	if sight_range < 1:
+		sight_range = maxi(1, int(_player_entity.sight_range))
 	var observer_distance: float = player_pos.distance_to(pos)
-	if observer_distance > float(vision_context.get("sight_range", 10)):
+	if observer_distance > float(sight_range):
 		return _remembered_hover_text(pos)
 	if StatusData.has_status(_player_entity, "Blind") and observer_distance > 1.0:
 		return ""

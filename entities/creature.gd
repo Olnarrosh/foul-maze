@@ -25,6 +25,8 @@ var visible_tiles: Dictionary[Vector2i, bool]
 ## Cached field of view and the inputs it was computed from: (pos.x, pos.y, sight_range, vision epoch).
 var fov_cache: Dictionary[Vector2i, bool] = {}
 var fov_cache_key: Vector4i = Vector4i(-1, -1, -1, -1)
+## Effective sight range (base range adjusted by vision statuses) from the most recent FOV computation.
+var fov_sight_range: int = -1
 var resistances: Array[String]
 var environment_checked_time: float = -1.0
 var sleeping_regen: bool = false
