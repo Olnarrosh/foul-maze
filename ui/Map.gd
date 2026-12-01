@@ -3653,13 +3653,15 @@ func _confused_creature_action(entity: Creature, intended: Vector2i) -> int:
 	return _move_creature(entity, selected)
 
 func _is_hazardous_for_creature(entity: Creature, tile: TerrainData.Terrain) -> bool:
-	if tile.terrain_name == "lava":
-		return not (entity.has_trait("Flying") and entity.has_named_immunity("fire"))
-	if tile.terrain_name == "steam geyser":
-		return true
-	if tile.terrain_name != "deep lake" or entity.has_trait("Flying") or can_swim(entity):
-		return false
-	return entity.category != CreatureData.CreatureCategory.UNHOLY
+	match tile.terrain_name:
+		"lava":
+			return not (entity.has_trait("Flying") and entity.has_named_immunity("fire"))
+		"steam geyser":
+			return true
+		"deep lake":
+			return entity.has_trait("Flying") or can_swim(entity)
+		_:
+			return false
 
 func _safe_creature_escape_directions(entity: Creature) -> Array[Vector2i]:
 	var directions: Array[Vector2i] = []
@@ -6204,6 +6206,45 @@ func get_render_cell_data(position: Vector2i, render_data: Array) -> void:
 	render_data[1] = foreground
 	render_data[2] = background
 	render_data[3] = display_char
+
+## Fills render buffers with fog-aware display data for a range of console cells.
+## Cell index maps to (x, y) = (index %% VIEW_W, index / VIEW_W) within the view.
+func fill_render_cells(foreground: PackedInt32Array, background: PackedInt32Array, characters: PackedStringArray, start_index: int, end_index: int) -> void:
+	for index: int in range(start_index, end_index + 1):
+		var position: Vector2i = Vector2i(index % VIEW_W, int(index / float(VIEW_W)))
+		var tile: TerrainData.Terrain = grid[position]
+		var cell_foreground: int = 0
+		var cell_background: int = 0
+		var display_char: String = " "
+		if transient_visuals.has(position) and visible_tiles.has(position):
+			var transient_visual: Dictionary = transient_visuals[position]
+			cell_foreground = int(transient_visual.get("fg", 15))
+			cell_background = int(transient_visual.get("bg", 0))
+			display_char = str(transient_visual.get("char", "*"))
+		elif seen_tiles.has(position):
+			if visible_tiles.has(position):
+				cell_background = tile.bg
+				var environment_background: int = _environment_color(position)
+				if environment_background >= 0:
+					cell_background = environment_background
+				if creature.has(position) and (creature[position] is PlayerCreature or not StatusData.has_status(creature[position], "Invisible")):
+					var creature_data: Creature = creature[position]
+					cell_foreground = int(creature_data.color)
+					display_char = str(creature_data.glyph)
+				elif item.has(position):
+					var item_obj: Item = item[position]
+					cell_foreground = item_obj.color
+					display_char = str(item_obj.glyph)
+				else:
+					cell_foreground = tile.fg
+					display_char = tile.glyph
+			else:
+				cell_foreground = int(fg_last_seen.get(position, 0))
+				cell_background = int(bg_last_seen.get(position, 0))
+				display_char = str(char_last_seen.get(position, " "))
+		foreground[index] = cell_foreground
+		background[index] = cell_background
+		characters[index] = display_char if tile != null else " "
 
 func is_in_view(x: int, y: int) -> bool:
 	return x >= VIEW_X and x < VIEW_X + VIEW_W and y >= VIEW_Y and y < VIEW_Y + VIEW_H

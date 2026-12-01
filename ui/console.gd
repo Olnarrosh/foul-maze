@@ -63,7 +63,6 @@ var _row_baselines: PackedFloat32Array = PackedFloat32Array()
 var _render_foreground: PackedInt32Array = PackedInt32Array()
 var _render_background: PackedInt32Array = PackedInt32Array()
 var _render_characters: PackedStringArray = PackedStringArray()
-var _cell_render_data: Array = [0, 0, 0, " "]
 var _cursor_drawn: bool = false
 
 # Cursor position in map-view coordinates
@@ -216,6 +215,7 @@ func _draw() -> void:
 	_render_foreground.resize(view_cell_count)
 	_render_background.resize(view_cell_count)
 	_render_characters.resize(view_cell_count)
+	map.fill_render_cells(_render_foreground, _render_background, _render_characters, 0, view_cell_count - 1)
 	var cursor_in_view: bool = cursor_pos.x >= VIEW_X and cursor_pos.x < VIEW_X + VIEW_W and cursor_pos.y >= VIEW_Y and cursor_pos.y < VIEW_Y + VIEW_H
 
 	# Clear all uncovered areas once. The map pass below only paints non-black
@@ -226,11 +226,9 @@ func _draw() -> void:
 		for x: int in range(VIEW_W):
 			var cell_index: int = y * VIEW_W + x
 			var map_position: Vector2i = Vector2i(x + VIEW_X, y + VIEW_Y)
-			map.get_render_cell_data(map_position, _cell_render_data)
-			var tile_type: TerrainData.Terrain = _cell_render_data[0]
-			var foreground: int = _cell_render_data[1]
-			var background: int = _cell_render_data[2]
-			var display_char: String = _cell_render_data[3]
+			var foreground: int = _render_foreground[cell_index]
+			var background: int = _render_background[cell_index]
+			var display_char: String = _render_characters[cell_index]
 			if foreground == background:
 				foreground = INV_COLORS[foreground]
 			var on_hover_path: bool = map.is_hover_path_tile(map_position)
@@ -248,7 +246,7 @@ func _draw() -> void:
 				_cursor_drawn = true
 			_render_foreground[cell_index] = foreground
 			_render_background[cell_index] = background
-			_render_characters[cell_index] = display_char if tile_type else " "
+			_render_characters[cell_index] = display_char
 
 	# Draw contiguous same-color background runs; black cells are already covered.
 	for y: int in range(VIEW_H):
