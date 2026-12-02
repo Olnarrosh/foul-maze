@@ -70,6 +70,12 @@ var _path_move_costs_cache: Dictionary[Vector2i, float] = {}
 var _path_move_costs_cache_version: int = -2
 var _hazard_cache_signature: String = ""
 var _hazard_cache: Dictionary[Vector2i, bool] = {}
+## Last player path memo: (source position, target) -> path, invalidated by terrain version, source
+## position and creature movement.
+var _player_path_memo_source: Vector2i = Vector2i(-1, -1)
+var _player_path_memo_target: Vector2i = Vector2i(-1, -1)
+var _player_path_memo: Dictionary = {}
+var _player_path_memo_version: int = -1
 
 var show_inventory: bool = false
 var equip_selection_active: bool = false
@@ -3853,6 +3859,7 @@ func _available_creature_directions(entity: Creature, _intended: Vector2i) -> Ar
 	return fire_glowing_pool_directions
 
 func _move_creature(entity: Creature, direction: Vector2i) -> int:
+	_player_path_memo_version = -1
 	var move_cost: int = entity.move_speed
 	if _entity_is_paralyzed(entity):
 		_apply_action_statuses(entity, "wait")
@@ -4277,7 +4284,9 @@ func _path_heap_pop(heap: Array[Dictionary]) -> Dictionary:
 	return math2d.PathHeapPop(heap)
 
 func _player_path_to(target: Vector2i) -> Dictionary:
-	return math2d.PlayerPathTo(
+	if _player_path_memo_version == _path_cache_version and _player_path_memo_source == player_pos and _player_path_memo_target == target:
+		return _player_path_memo
+	var path: Dictionary = math2d.PlayerPathTo(
 		target,
 		player_pos,
 		visible_tiles,
@@ -4287,6 +4296,11 @@ func _player_path_to(target: Vector2i) -> Dictionary:
 		_path_hazardous_tiles(_player_entity),
 		_path_move_costs()
 	)
+	_player_path_memo_source = player_pos
+	_player_path_memo_target = target
+	_player_path_memo = path
+	_player_path_memo_version = _path_cache_version
+	return path
 
 func _creature_path_to(target: Vector2i, source: Creature) -> Dictionary:
 	# Adapted from _player_path_to for creature-specific pathfinding
