@@ -34,6 +34,10 @@ static var ID_TRANSFORM_ALTAR_LEVELS: Array[int] = []
 
 const ENV_TICK_INTERVAL: Dictionary[String, int] = {"steam": 5, "smoke": 15, "fire": 25}
 
+## Terrain names that can ever be hazardous. Any other terrain is never hazardous, so callers can
+## skip the per-creature trait lookups entirely for the common case.
+const HAZARDOUS_TERRAIN_NAMES: Array = ["lava", "steam geyser", "deep lake"]
+
 const REGEN_FULL_HEALTH_TIME: int = 5000
 
 var _biome: Biome
@@ -1173,8 +1177,19 @@ func _snapshot_visible_state() -> void:
 		char_last_seen[tile] = display_char
 		fg_last_seen[tile] = darken(fg)
 		bg_last_seen[tile] = darken(bg)
-		var description: String = get_hover_text(tile.x, tile.y, true)
+		var description: String = _visible_hover_text(tile, true)
 		if not description.is_empty():
+			var effect_type: String = _environment_kind(_environment_effect(tile))
+			var effect_description: String = ""
+			match effect_type:
+				"steam":
+					effect_description = "Steam billows through the area."
+				"smoke":
+					effect_description = "Smoke fills the area."
+				"fire":
+					effect_description = "Flames consume the area."
+			if not effect_description.is_empty():
+				description = description + " " + effect_description
 			desc_last_seen[tile] = description
 
 func _get_blocked_tiles() -> Dictionary[Vector2i, bool]:
@@ -3665,6 +3680,8 @@ func _confused_creature_action(entity: Creature, intended: Vector2i) -> int:
 	return _move_creature(entity, selected)
 
 func _is_hazardous_for_creature(entity: Creature, tile: TerrainData.Terrain) -> bool:
+	if not HAZARDOUS_TERRAIN_NAMES.has(tile.terrain_name):
+		return false
 	match tile.terrain_name:
 		"lava":
 			return not (entity.has_trait("Flying") and entity.has_named_immunity("fire"))
@@ -6371,6 +6388,29 @@ func get_hover_text(x: int, y: int, member: bool = false) -> String:
 	if effect_description.is_empty():
 		return description
 	return description + " " + effect_description
+
+func _visible_hover_text(position: Vector2i, member: bool) -> String:
+	if creature.has(position) and not creature[position] is PlayerCreature and StatusData.has_status(creature[position], "Invisible"):
+		return ""
+	if creature.has(position):
+		if creature[position] is PlayerCreature:
+			return "You are here."
+		var parts: Array[String] = []
+		parts.append(_creature_dp(creature[position], false))
+		if not member:
+			parts[parts.size() - 1] += " (which " + CreatureData.get_behavior_state_description(creature[position]) + ")"
+		return "You " + ("remember seeing" if member else "see") + " %s." % ", and ".join(parts)
+	if item.has(position):
+		var tile: TerrainData.Terrain = grid[position]
+		var item_name: String = _item_dp(item[position], false)
+		var item_text: String = item_name + " %s the %s" % ["in" if tile.contains else "on", tile.terrain_name]
+		var item_parts: Array[String] = [item_text]
+		return "You " + ("remember seeing" if member else "see") + " %s." % ", and ".join(item_parts)
+	if grid[position].terrain_name != "":
+		var terrain: TerrainData.Terrain = grid[position]
+		var determiner = terrain.determiner
+		return "You " + ("remember seeing" if member else "see") + " %s%s%s." % [determiner, " " if determiner else "", terrain.terrain_name]
+	return ""
 
 func _get_hover_text_base(x: int, y: int, member: bool = false) -> String:
 	var pos: Vector2i = Vector2i(x, y)
